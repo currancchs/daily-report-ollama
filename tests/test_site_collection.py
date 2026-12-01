@@ -51,6 +51,34 @@ with tempfile.TemporaryDirectory(dir=ROOT / 'work') as temporary:
     workspace = Path(temporary)
     nas = {site: workspace / site / 'Logs' for site in ('home', 'work')}
     coordinator = workspace / 'coordinator'
+    retry_root = workspace / 'retry' / 'Logs'
+    create_db(retry_root / 'flaky-source' / 'SYNOSYSLOGDB_flaky-source.DB')
+    export = recent.export_recent
+    attempts = []
+
+    def export_after_timeout(database, target, **kwargs):
+        attempts.append(kwargs)
+        if len(attempts) == 1:
+            raise sqlite3.OperationalError('interrupted')
+        return export(database, target, **kwargs)
+
+    with patch.object(recent, 'export_recent', side_effect=export_after_timeout):
+        recovered = site_export.export_site(retry_root, 'work', now=NOW,
+                                            retry_timeout_sources=('flaky-source',))
+    assert recovered['status'] == 'complete' and len(recovered['assets']) == 1
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+
+    for configured, error, expected_calls in (
+            (('flaky-source',), TimeoutError('export deadline'), 2),
+            ((), TimeoutError('export deadline'), 1),
+            (('flaky-source',), sqlite3.OperationalError('database is locked'), 1)):
+        with patch.object(recent, 'export_recent', side_effect=error) as exporting:
+            failed = site_export.export_site(retry_root, 'work', now=NOW,
+                                             retry_timeout_sources=configured)
+        assert exporting.call_count == expected_calls
+        assert failed['status'] == 'partial' and not failed['assets']
+        assert failed['errors'][0]['error'] == str(error)
+
     for site, root in nas.items():
         root.mkdir(parents=True)
         device = root / ('ProxmoxVE' if site == 'home' else 'work-hypervisor')
