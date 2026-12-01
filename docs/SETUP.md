@@ -79,6 +79,8 @@ SITE=work ROOT=/volume1/Logs PYTHON=/usr/local/bin/python3 /bin/sh /volume1/Logs
 
 Use Run once to test each task. In File Station verify the new `Logs/AI-Monitor-Exports/home-manifest.json` or `work-manifest.json` and matching run directory. Check task output for partial failures. Export retention keeps three tool-created runs; it does not remove original NAS logs.
 
+For a live database that occasionally times out, append `--retry-timeout-source 'source-name'` to the scheduled command, using the exact source name in its manifest. Repeat the option for each affected source. A second timeout is recorded as a partial export.
+
 Create an `ai-reader` account on each NAS. Give it read access to the `Logs` share/export tree and traversal to its files, no administrator role, and no write access. Verify effective DSM ACLs on the generated export files. If a root-created export is unreadable, adjust only the export subtree's read/traverse ACL for this account; do not make all NAS logs public or writable. SMB must be enabled with SMB2 or newer.
 
 The collector downloads through `smbclient`, so CIFS mounts and privileged LXC are not necessary. A read-only mounted-export alternative is supported through `AI_MONITOR_MOUNT_ROOT`.

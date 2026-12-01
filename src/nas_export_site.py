@@ -132,12 +132,23 @@ def prune_runs(output, site, keep, current):
                 shutil.rmtree(str(path))
 
 
-def export_site(root, site, hours=72, keep=3, now=None):
+def export_recent_with_retry(database, target, *, hours, now, table):
+    try:
+        return recent.export_recent(database, target, hours=hours, now=now, table=table)
+    except (TimeoutError, sqlite3.OperationalError) as error:
+        if isinstance(error, sqlite3.OperationalError) and str(error) != "interrupted":
+            raise
+        print("Retrying live log export after timeout", file=sys.stderr, flush=True)
+    return recent.export_recent(database, target, hours=hours, now=now, table=table)
+
+
+def export_site(root, site, hours=72, keep=3, now=None, *, retry_timeout_sources=()):
     root = Path(root).resolve()
     if site not in ("home", "work") or not 1 <= hours <= 168 or keep < 2:
         raise ValueError("Use home/work, 1-168 hours, and at least two retained runs")
     if not root.is_dir():
         raise ValueError("Log Center root does not exist")
+    retry_timeout_sources = frozenset(retry_timeout_sources)
     output = root / "AI-Monitor-Exports"
     if output.is_symlink():
         raise ValueError("Output directory must not be a symbolic link")
@@ -179,7 +190,10 @@ def export_site(root, site, hours=72, keep=3, now=None):
                 filename = "asset-" + hashlib.sha256(key).hexdigest()[:32] + ".zip"
                 target = stage / filename
                 print(site + ": exporting " + str(original.relative_to(root)) + " [" + table + "]", file=sys.stderr, flush=True)
-                summary = recent.export_recent(database, target, hours=hours, now=now, table=table)
+                if kind == "live" and source in retry_timeout_sources:
+                    summary = export_recent_with_retry(database, target, hours=hours, now=moment, table=table)
+                else:
+                    summary = recent.export_recent(database, target, hours=hours, now=now, table=table)
                 size = target.stat().st_size
                 total_bytes += size
                 if total_bytes > MAX_RUN_BYTES:
@@ -277,10 +291,13 @@ def main():
     parser.add_argument("--site", required=True, choices=("home", "work"))
     parser.add_argument("--hours", type=int, default=72)
     parser.add_argument("--keep-runs", type=int, default=3)
+    parser.add_argument("--retry-timeout-source", action="append", default=[], metavar="SOURCE",
+                        help="Try a live export once more after a timeout for this manifest source. Repeat as needed.")
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        result = export_site(args.root, args.site, args.hours, args.keep_runs)
+        result = export_site(args.root, args.site, args.hours, args.keep_runs,
+                             retry_timeout_sources=args.retry_timeout_source)
         print(json.dumps({"site": args.site, "status": result["status"], "run_id": result["run_id"],
                           "sources": len(result["sources"]), "assets": len(result["assets"]),
                           "rows_exported_before_deduplication": sum(a["rows_exported"] for a in result["assets"]),

@@ -45,6 +45,15 @@ DEFAULT_GROUP_BUDGET = 7500
 DEFAULT_ANALYSIS_SECONDS = 2700
 KERNEL_UPTIME = re.compile(r'^\[\s*\d{1,12}\.\d{1,9}\]\s+')
 HA_DNS_CHECK = re.compile(r'INFO \(MainThread\) \[supervisor\.resolution\.checks\.base\] Run check for (?:dns_server_failed|dns_server_ipv6_error)/dns_server\s*')
+SSH_PROGRAMS = ('sshd', 'sshd-session', 'sshd-auth')
+SSH_ENDPOINT = r'(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[A-Fa-f0-9]*:[A-Fa-f0-9:.]+) port [0-9]{1,5}'
+SSH_AUTH_EVENT = re.compile(
+    rf'(?:Invalid user \S+(?: from {SSH_ENDPOINT})?|'
+    rf'(?:Connection (?:closed|reset) by|Disconnected from) (?:authenticating|invalid) user \S+ {SSH_ENDPOINT} \[preauth\]|'
+    rf'Accepted (?:publickey|password|keyboard-interactive(?:/[A-Za-z0-9-]+)?|hostbased|gssapi-(?:with-mic|keyex)|none)'
+    rf' for \S+ from {SSH_ENDPOINT} ssh2(?:: [^\r\n]+)?|'
+    rf'ROOT LOGIN REFUSED FROM {SSH_ENDPOINT}|'
+    r'Authentication refused for \S+: bad owner(?:ship)? or modes for (?:directory |file )?/[^\r\n]+)')
 STAMGR_IPV4 = re.compile(r',ipv4= (?P<value>[0-9.]+)(?= tuple: dst port:)')
 APPARMOR_EVENT = re.compile(r'^audit: type=1400 audit\((\d{10,12}\.\d{1,9}):(\d+)\): (?=apparmor="DENIED" )')
 APPARMOR_PID = re.compile(r' pid=(\d+)(?= comm=")')
@@ -89,6 +98,11 @@ def prepare(raw):
 
 def classify_priority(raw, message):
     priority = core.priority(dict(raw, msg=message))
+    # Queue explicit SSH authentication activity for review, including successes
+    # that provide context. The reviewer still determines the outcome.
+    if (priority == 3 and raw.get('prog') in SSH_PROGRAMS and isinstance(message, str) and
+            SSH_AUTH_EVENT.fullmatch(message.strip(' \t'))):
+        priority = 2
     # This precise INFO line announces execution of a named check. Its name
     # contains "failed"/"error", but the line does not state the check's outcome.
     announcement = (priority == 2 and raw.get('prog') == 'hassio_supervisor' and
@@ -209,6 +223,9 @@ def collect(history, base, hours=24, budget=DEFAULT_GROUP_BUDGET, freshness_hour
         # Keep every log eligible when rules cannot be read; never silently hide data.
         filter_snapshot = {'matcher': filters.MATCHER, 'evaluated_utc': now, 'revision': None, 'rules': []}
         filter_error = 'Suppression filters could not be loaded; none were applied (' + type(error).__name__ + ').'
+    exact_filters = {}
+    for rule in filter_snapshot['rules']:
+        exact_filters.setdefault((rule['site'], rule['source']), set()).add(rule['signature'])
     device_error = None
     try:
         device_snapshot = devices.snapshot(devices.database_path(base), now,
@@ -276,6 +293,7 @@ def collect(history, base, hours=24, budget=DEFAULT_GROUP_BUDGET, freshness_hour
                              suppressed_records=0, suppressed_groups=0, retired_records=0,
                              event_ahead_of_receive_over_5m=0, maximum_event_lead_seconds=0)
                 data['sources'][source] = check
+                source_filters = exact_filters.get((site, source))
                 stamp = 'COALESCE(r_utcsec,utcsec,first_seen_utc)'
                 cursor = database.execute('SELECT raw_json,' + stamp + ',fingerprint,utcsec,r_utcsec FROM events '
                     'WHERE site=? AND source=? AND ' + stamp + '>=? AND ' + stamp + '<?', (site, source, start, end))
@@ -315,7 +333,14 @@ def collect(history, base, hours=24, budget=DEFAULT_GROUP_BUDGET, freshness_hour
                             message, prefix, transfer, kernel_prefix = prepare(raw)
                             before_rollup = message
                             message, rule, varied = family_rollup(raw, message)
-                            identity = [site, source] + [raw.get(key) for key in ('host', 'ip', 'prog', 'llevel', 'prio', 'tag')] + [message]
+                            identity = [site, source] + [raw.get(key) for key in ('host', 'ip', 'prog', 'llevel', 'prio', 'tag')]
+                            if rule and source_filters:
+                                # An exact filter created before a rollup still describes that
+                                # original message only. Keep it separate from its new peers.
+                                original_key = hashlib.sha256(core.compact(identity + [before_rollup]).encode()).hexdigest()
+                                if original_key in source_filters:
+                                    message, rule = before_rollup, ''
+                            identity.append(message)
                             if rule:
                                 identity += [rule]
                             key = hashlib.sha256(core.compact(identity).encode()).hexdigest()

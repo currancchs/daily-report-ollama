@@ -1,4 +1,4 @@
-"""Narrow grouping rules for AMI, Kea, Configurator and NAS logout logs.
+"""Narrow grouping rules for recurring log messages.
 
 Only named volatile fields vary. Unknown formats remain unchanged; grouped denials still require review.
 This module performs no I/O and does not discard records or classify them benign.
@@ -8,7 +8,7 @@ import ipaddress
 import json
 import re
 
-VERSION = 'event-rollups-v3-review'
+VERSION = 'event-rollups-v4-review'
 
 NOTES = {
     'ami_denied_session': 'Repeated AMI RequestNotAllowed errors grouped by account, request type, service, addresses and transport. Only PID, timestamps, session ID and remote source port vary. These denials remain errors for review; grouping does not resolve or suppress them.',
@@ -16,6 +16,13 @@ NOTES = {
     'ami_success_session': 'Repeated AMI SuccessfulAuth events grouped by account, service, addresses, transport and password-use flag. PID, timestamps, session ID and remote source port vary. Counts and time range are retained; successful authentication does not establish authorized use.',
     'kea_dhcp4_info': 'Repeated Kea DHCPv4 INFO events grouped by client MAC/client ID, event type and lease address. Process/thread/transaction IDs vary; LEASE_REUSE remaining seconds may vary. Counts and time range are retained. INIT_REBOOT is a DHCP state, not proof of a device reboot.',
     'configurator_local_http200': 'Repeated File Editor localhost GET / HTTP 200 access entries; only the embedded log timestamp varies. Count, time range and original examples are retained. These responses do not establish overall Home Assistant health.',
+    'configurator_local_netstat_http200': 'Repeated File Editor localhost GET /api/netstat HTTP 200 access entries. Only the embedded timestamp varies. Counts, time range and original examples are retained.',
+    'openssh_connection_closed': 'Repeated OpenSSH connection closes grouped by peer address and authentication stage. Only the peer source port varies. Counts, time range and port samples are retained.',
+    'asterisk_wildcard_extension': 'Repeated Asterisk wildcard extension configuration warnings grouped by configuration file. Only the process ID and line in that configuration file vary. Line samples and original records are retained.',
+    'plex_log_header': 'Repeated Plex log entries grouped by embedded severity and the full message body. Only the embedded timestamp and thread ID vary. Counts, time range and original examples are retained.',
+    'openvpn_peer_capability': 'Repeated OpenVPN peer capability announcements grouped by peer address, capability and advertised value. Only the peer source port varies. Counts, time range and port samples are retained.',
+    'systemd_service_resource_usage': 'Repeated systemd CPU and peak memory accounting for the same service and resource ranges. Exact value samples and original records are retained.',
+    'patchmon_job_completed': 'Repeated PatchMon completion logs with identical job details. Only the embedded timestamp varies. Counts, time range and original examples are retained.',
 }
 AMI_PREFIX = re.compile(r'^SECURITY\[(?P<pid>\d+)\]: res_security_log\.c:\d+ in security_event_stasis_cb: ')
 PAIR = re.compile(r'([A-Za-z][A-Za-z0-9]*)="([^"\r\n\\]*)"')
@@ -28,7 +35,7 @@ KEA_SHORT_HEADER = re.compile(r'^INFO[ \t]+\[(?P<logger>kea-dhcp4\.[A-Za-z0-9_.-
                               r'(?P<thread>0x[0-9a-fA-F]+)\] ')
 CONFIGURATOR_GET = re.compile(
     r'^INFO:(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}):'
-    r'hass_configurator\.configurator:127\.0\.0\.1 - "GET / HTTP/1\.1" 200 -$')
+    r'hass_configurator\.configurator:127\.0\.0\.1 - "GET (?P<path>/|/api/netstat) HTTP/1\.1" 200 -$')
 KEA_BODY = re.compile(r'^(?P<event>DHCP4_LEASE_ALLOC|DHCP4_LEASE_REUSE|DHCP4_INIT_REBOOT|DHCP4_LEASE_OFFER) '
     r'\[hwtype=(?P<hwtype>\d+) (?P<mac>[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})\], '
     r'cid=\[(?P<cid>no info|[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2})*)\], '
@@ -38,6 +45,37 @@ DETAILS = {
     'DHCP4_LEASE_REUSE': re.compile(r'lease (?P<ip>[0-9.]+) has been reused for (?P<seconds>\d+) seconds'),
     'DHCP4_INIT_REBOOT': re.compile(r'client is in INIT-REBOOT state and requests address (?P<ip>[0-9.]+)'),
     'DHCP4_LEASE_OFFER': re.compile(r'lease (?P<ip>[0-9.]+) will be offered'),
+}
+SSH_CONNECTION_CLOSED = re.compile(
+    r'[ \t]*Connection closed by (?P<peer>[A-Fa-f0-9:.]+) port (?P<port>[0-9]{1,5})(?: \[preauth\])?')
+ASTERISK_WILDCARD_EXTENSION = re.compile(
+    r"WARNING\[(?P<pid>[0-9]+)\]: pbx_config\.c:[0-9]+ in pbx_load_config: "
+    r"The use of '_\.' for an extension is strongly discouraged and can have unexpected behavior\."
+    r" +Please use '_X\.' instead at line (?P<line>[0-9]+) of [A-Za-z0-9_./-]+\.conf")
+PLEX_HEADER = re.compile(
+    r'(?P<timestamp>(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: ?[1-9]|0[1-9]|[12][0-9]|3[01]), '
+    r'[0-9]{4} (?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{3}) '
+    r'\[(?P<thread>[0-9]+)\] (?P<body>(?:WARN|ERROR) - [^\r\n]+)')
+OPENVPN_PEER_INFO = re.compile(
+    r'udp4:(?P<peer>[0-9.]+):(?P<port>[0-9]{1,5}) peer info: '
+    r'(?P<capability>IV_[A-Za-z0-9_]+)=[A-Za-z0-9_.:+,/-]{1,160}')
+OPENVPN_CAPABILITIES = {
+    'IV_BS64DL', 'IV_CIPHERS', 'IV_COMP_STUB', 'IV_COMP_STUBv2', 'IV_GUI_VER',
+    'IV_LZO_STUB', 'IV_MTU', 'IV_NCP', 'IV_PLAT', 'IV_PROTO', 'IV_SSO', 'IV_TCPNL', 'IV_VER',
+}
+SYSTEMD_RESOURCE_USAGE = re.compile(
+    r'[ \t]*(?P<service>pve-guest-watchdog|wazuh-relay-agent-health|patchmon-pve-enrollment|wazuh-syslog-device-inventory)'
+    r'\.service: Consumed (?P<cpu>[0-9]{1,3}\.[0-9]{3})s CPU time, (?P<memory>[0-9]{1,4}\.[0-9])M memory peak\.')
+SYSTEMD_CPU_BOUNDS = (1, 5, 10, 30, 60)
+SYSTEMD_MEMORY_BOUNDS = (64, 128, 256, 512, 1024)
+PATCHMON_TIMESTAMP = re.compile(
+    r'^\{"time":"(?P<timestamp>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z)",')
+PATCHMON_FIELDS = {'time', 'level', 'msg', 'version', 'port'}
+PATCHMON_JOB_FIELDS = {
+    'patch run cleanup completed': {'stall_min'},
+    'host status monitor completed': {'alerts_created'},
+    'system statistics completed': set(),
+    'compliance scan cleanup completed': set(),
 }
 
 def timestamp(value):
@@ -140,7 +178,8 @@ def configurator(raw, message):
     except ValueError:
         return None
     normalized = message[:found.start('timestamp')] + '<varies>' + message[found.end('timestamp'):]
-    return normalized, 'configurator_local_http200', {'log_timestamp': found['timestamp']}
+    rule = 'configurator_local_http200' if found['path'] == '/' else 'configurator_local_netstat_http200'
+    return normalized, rule, {'log_timestamp': found['timestamp']}
 
 
 FTP_LOGOUT = re.compile(r'^User \[[^\]\r\n]+\] from \[[^\]\r\n]+\] logged out the server via \[FTP\] '
@@ -174,7 +213,114 @@ def ftp_logout(raw, message):
     return normalized, 'nas_ftp_logout_bytes', {k:found[k].strip() for k in ('uploaded','downloaded')}
 
 
+def openssh(raw, message):
+    if raw.get('prog') not in ('sshd', 'sshd-session') or str(raw.get('llevel', '')).lower() != 'info':
+        return None
+    found = SSH_CONNECTION_CLOSED.fullmatch(message)
+    if not found or not 1 <= int(found['port']) <= 65535:
+        return None
+    try:
+        ipaddress.ip_address(found['peer'])
+    except ValueError:
+        return None
+    normalized = message[:found.start('port')] + '<varies>' + message[found.end('port'):]
+    return normalized, 'openssh_connection_closed', {'peer_source_port': found['port']}
+
+
+def asterisk_wildcard(raw, message):
+    if raw.get('prog') != 'asterisk' or str(raw.get('llevel', '')).lower() not in ('warn', 'warning'):
+        return None
+    found = ASTERISK_WILDCARD_EXTENSION.fullmatch(message)
+    if not found:
+        return None
+    normalized = (message[:found.start('pid')] + '<varies>' +
+                  message[found.end('pid'):found.start('line')] + '<varies>' + message[found.end('line'):])
+    return normalized, 'asterisk_wildcard_extension', {'pid': found['pid'], 'config_line': found['line']}
+
+
+def plex_header(raw, message):
+    if raw.get('prog') != 'plex':
+        return None
+    found = PLEX_HEADER.fullmatch(message)
+    if not found:
+        return None
+    return ('<varies> [<varies>] ' + found['body'], 'plex_log_header',
+            {'log_timestamp': found['timestamp'], 'thread_id': found['thread']})
+
+
+def openvpn_peer_info(raw, message):
+    if raw.get('prog') != 'openvpn' or str(raw.get('llevel', '')).lower() not in ('info', 'notice'):
+        return None
+    found = OPENVPN_PEER_INFO.fullmatch(message)
+    if not found or found['capability'] not in OPENVPN_CAPABILITIES or not 1024 <= int(found['port']) <= 65535:
+        return None
+    try:
+        ipaddress.IPv4Address(found['peer'])
+    except ValueError:
+        return None
+    normalized = message[:found.start('port')] + '<varies>' + message[found.end('port'):]
+    return normalized, 'openvpn_peer_capability', {'peer_source_port': found['port']}
+
+
+def resource_band(value, bounds):
+    lower = 0
+    for upper in bounds:
+        if value < upper:
+            return f'[{lower},{upper})'
+        lower = upper
+    return None
+
+
+def systemd_usage(raw, message):
+    if raw.get('prog') != 'systemd' or str(raw.get('llevel', '')).lower() != 'info':
+        return None
+    found = SYSTEMD_RESOURCE_USAGE.fullmatch(message)
+    if not found:
+        return None
+    cpu_band = resource_band(float(found['cpu']), SYSTEMD_CPU_BOUNDS)
+    memory_band = resource_band(float(found['memory']), SYSTEMD_MEMORY_BOUNDS)
+    if cpu_band is None or memory_band is None:
+        return None
+    normalized = (message[:found.start('cpu')] + cpu_band + message[found.end('cpu'):found.start('memory')] +
+                  memory_band + message[found.end('memory'):])
+    return (normalized, 'systemd_service_resource_usage',
+            {'cpu_seconds': found['cpu'], 'peak_memory_m': found['memory']})
+
+
+def patchmon_job(raw, message):
+    if raw.get('prog') != 'patchmon-server' or str(raw.get('llevel', '')).lower() != 'info':
+        return None
+    found = PATCHMON_TIMESTAMP.match(message)
+    if not found or not timestamp(found['timestamp'][:-1] + '+00:00'):
+        return None
+    try:
+        detail = json.loads(message)
+    except ValueError:
+        return None
+    if not isinstance(detail, dict) or not isinstance(detail.get('msg'), str):
+        return None
+    job = detail['msg']
+    if job not in PATCHMON_JOB_FIELDS or set(detail) != PATCHMON_FIELDS | PATCHMON_JOB_FIELDS[job]:
+        return None
+    if (detail['level'] != 'INFO' or not isinstance(detail['version'], str) or
+            not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', detail['version']) or
+            type(detail['port']) is not int or not 1 <= detail['port'] <= 65535):
+        return None
+    if job == 'patch run cleanup completed' and (type(detail['stall_min']) is not int or detail['stall_min'] < 0):
+        return None
+    if job == 'host status monitor completed' and (type(detail['alerts_created']) is not int or detail['alerts_created'] != 0):
+        return None
+    # Require the observed compact JSON serialization. Duplicate fields or
+    # unexpected formatting do not enter the rollup.
+    if json.dumps(detail, ensure_ascii=False, separators=(',', ':')) != message:
+        return None
+    normalized = message[:found.start('timestamp')] + '<varies>' + message[found.end('timestamp'):]
+    return normalized, 'patchmon_job_completed', {'log_timestamp': found['timestamp']}
+
+
 def rollup(raw, message):
     if not isinstance(message, str):
         return message, '', {}
-    return ami(raw, message) or kea(raw, message) or configurator(raw, message) or ftp_logout(raw, message) or (message, '', {})
+    return (ami(raw, message) or kea(raw, message) or configurator(raw, message) or ftp_logout(raw, message) or
+            openssh(raw, message) or asterisk_wildcard(raw, message) or plex_header(raw, message) or
+            openvpn_peer_info(raw, message) or systemd_usage(raw, message) or patchmon_job(raw, message) or (message, '', {}))
