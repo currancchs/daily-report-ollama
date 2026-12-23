@@ -7,6 +7,8 @@
 | `src/collect_sites.py` | Retrieve and verify Home/Work exports via SMB or read-only mounts. |
 | `src/controls_readiness.py` | Wait for the real suppression page before the installer publishes links. |
 | `src/daily_job.py` | Schedule-aware build, report integrity checks, retention and separate delivery. |
+| `src/report_schedule.py` | Pause state and next eligible daily wake. |
+| `src/guest_security_report.py` | Optional, standalone [Proxmox guest update report](GUEST-UPDATES.md) and failure tracking. |
 | `src/daily_report.py` | Full-window aggregation, balanced selection, AI review budgets and reporting. |
 | `src/dashboard.py` | Render checked Home/Work summaries, coverage, timeline and dated history. |
 | `src/dashboard_progress.py` | Write best-effort atomic stage/batch/wake progress records. |

@@ -1,5 +1,11 @@
 # Existing installation
 
+## Daily schedule controls
+
+Install the matching source set, including `report_schedule.py`, together. If web controls are enabled, follow the [viewer upgrade](FILTERS.md#upgrade-an-existing-installation). The updated installer creates a private schedule directory and grants the web service write access to it. Existing NGINX viewers need the same-origin frame policy described there.
+
+With no schedule file, the existing timers keep their usual behavior. The [pause control](SETUP.md) leaves saved reports available. Before rolling back to a version without this control, check the underlying timers because earlier releases ignore pause state. The [guest report](GUEST-UPDATES.md) is opt-in and has no scheduled tasks of its own.
+
 This package is a portable source release, not an automatic patch for an existing system. The first-install script refuses `/opt/ai-monitor` when it already exists.
 
 For my working installation, publishing this source repository does not require reinstalling anything. Keep existing NAS tasks, schedules, Gmail configuration, pairing keys, and viewer access rules.

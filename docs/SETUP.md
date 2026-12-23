@@ -235,10 +235,14 @@ sudo -u ai-monitor python3 -I /opt/ai-monitor/run.py daily_job status
 - 403/connection refused: check the viewer's listen address, SSH forwarding, and LAN/VPN ACLs. Do not solve it by publishing private reports.
 - Clock warnings: align timezones/NTP and rerun exports. DST windows can legitimately contain 23 or 25 hours.
 
-Pause scheduled runs without deleting data:
+With the optional [web controls](FILTERS.md) installed, use **Pause daily report** under **Pipeline status**. This skips the scheduled gaming PC wake, report build, and email. A cycle that already woke the PC can finish its build so the shutdown guard can operate. Use **Unpause daily report** to resume. If you unpause after 3:30 a.m. local time, the next full run starts the following day. Saved reports and the dashboard remain available.
+
+On a coordinator without web controls, you can stop these timers directly:
 
 ```bash
-sudo systemctl disable --now ai-monitor-build.timer ai-monitor-send.timer ai-monitor-publish.timer
+sudo systemctl disable --now ai-monitor-build.timer
+# Also stop these if installed and enabled:
+sudo systemctl disable --now ai-monitor-wake.timer ai-monitor-send.timer
 ```
 
 This does not interrupt an already running service. Let it finish before changing source. Keep raw exports/caches restricted; redaction applies to newly imported/report-bound text and does not sanitize the NAS originals.

@@ -38,6 +38,7 @@ PY
 fi
 runuser -u ai-monitor -- python3 -I /opt/ai-monitor/suppression_rules.py initialize
 runuser -u ai-monitor -- python3 -I /opt/ai-monitor/device_inventory.py initialize
+install -d -o ai-monitor -g ai-monitor -m 0700 /var/lib/ai-monitor/schedule
 if test -f /var/lib/ai-monitor/events.sqlite; then
     runuser -u ai-monitor -- python3 -I /opt/ai-monitor/device_inventory.py refresh
 fi

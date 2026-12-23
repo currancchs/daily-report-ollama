@@ -24,7 +24,7 @@ Before publishing those links, the installer checks the enabled NGINX configurat
 
 Open `http://127.0.0.1:8088/controls/` using the existing SSH-forwarding instructions. Keep the browser's hostname and port identical to `AI_MONITOR_VIEWER_ORIGIN` in `/etc/ai-monitor/monitor.env`. The default is `http://127.0.0.1:8088`. A new report built with this release is required for Ignore buttons; older snapshots do not contain trustworthy full matching signatures.
 
-The static overview at `/`, current saved HTML at `/report.html`, dated history and five-minute publication timer remain available. The new application is mounted only at `/controls/`; opening it makes no NAS, Ollama or SMTP calls.
+The static overview at `/`, current saved HTML at `/report.html`, dated history and five-minute publication timer remain available. The overview embeds the pause/unpause control under **Pipeline status** from `/controls/schedule`. Opening the control makes no NAS, Ollama or SMTP calls.
 
 ## Upgrade an existing installation
 
@@ -37,6 +37,8 @@ include /etc/nginx/ai-monitor-controls.d/*.conf;
 ```
 
 Then run the controls installer above. It creates the optional include directory and snippet. Do not replace a LAN-restricted server with a broadly listening template. For LAN/VPN access, set `AI_MONITOR_VIEWER_ORIGIN` to the exact private IP origin used by the browser, preserve the existing allowlist, and restart `ai-monitor-web.service` after configuration changes. Only one origin is accepted. The application does not trust client-supplied forwarding headers.
+
+On an existing viewer, merge `frame-src 'self';` into its content security policy so the dashboard can embed the same-origin schedule control. Keep the other directives and the viewer access rules. Test and reload NGINX after editing the policy.
 
 ## Verify and operate
 

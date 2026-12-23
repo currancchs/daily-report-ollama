@@ -179,6 +179,12 @@ def timeline(base, day, now, job, verification=None):
     delivery = optional_record(folder, 'delivery.json', day, now)
     stages = progress.get('stages', {})
     phase = state.get('phase')
+    try:
+        schedule_status = job.schedule.status(base, day)
+    except (OSError, ValueError):
+        schedule_status = 'unavailable'
+    skipped = {'paused': 'Paused', 'resuming': 'Skipped before resuming',
+               'unavailable': 'Schedule unavailable'}.get(schedule_status)
     def due(hour, minute=0):
         return datetime.combine(day, day_time(hour,minute), ZONE).timestamp()
     def elapsed():
@@ -189,7 +195,7 @@ def timeline(base, day, now, job, verification=None):
     duration = elapsed()
     wake_label = {'ollama_ready':'AI server was ready','wake_packet_sent':'Wake packet sent',
                   'waking':'Waking AI server','wake_sent_but_ollama_not_ready':'AI server did not become ready'}.get(wake.get('status'))
-    wake_label = wake_label or ('Scheduled' if now < due(3,30) else 'No wake record')
+    wake_label = wake_label or skipped or ('Scheduled' if now < due(3,30) else 'No wake record')
     items = [('03:30', 'Wake AI server', wake_label, when(wake.get('updated_utc'),True),
               'good' if wake.get('status')=='ollama_ready' else 'warn' if wake.get('status')=='wake_sent_but_ollama_not_ready' else 'muted')]
     export_lines=[]
@@ -205,12 +211,21 @@ def timeline(base, day, now, job, verification=None):
             export_lines.append(site.title()+': '+label+' \u00b7 '+when(finished,True))
         except (ValueError, TypeError, KeyError):
             export_lines.append(site.title()+': not confirmed')
-    items.append(('03:40','NAS exports','Exports complete' if exports_complete==2 else 'Awaiting collection' if now<due(4,10) else 'Needs attention',' / '.join(export_lines),'good' if exports_complete==2 else 'muted' if now<due(4,10) else 'warn'))
+    export_label, export_tone = 'Needs attention', 'warn'
+    if exports_complete == 2:
+        export_label, export_tone = 'Exports complete', 'good'
+    elif skipped and not phase:
+        export_label, export_tone = 'Unconfirmed', 'muted'
+    elif now < due(4,10):
+        export_label, export_tone = 'Awaiting collection', 'muted'
+    items.append(('03:40', 'NAS exports', export_label, ' / '.join(export_lines), export_tone))
     collection=stages.get('collecting',{})
     label='Collected' if collection.get('finished_utc') else 'Collecting' if progress.get('stage')=='collecting' and phase=='building' else 'Scheduled' if now<due(4) else 'No stage record'
     collection_limited=len(progress.get('exports',{}))!=2 or any(e.get('collection_status')!='complete' for e in progress.get('exports',{}).values())
     if label=='Collected' and collection_limited:
         label='Collected with warnings'
+    if skipped and not phase:
+        label = skipped
     items.append(('04:00','Collect & group',label,when(collection.get('finished_utc') or collection.get('started_utc'),True),'warn' if label=='Collected with warnings' else 'good' if label=='Collected' else 'muted'))
     stage=progress.get('stage')
     if phase=='ready':
@@ -224,16 +239,22 @@ def timeline(base, day, now, job, verification=None):
     elif phase=='building':
         label,tone=('Overdue','bad') if duration is not None and duration>job.BUILD_LIMIT_SECONDS+120 else (
             {'preparing':'Preparing','collecting':'Collecting','grouping':'Grouping','checking_ai':'Checking AI','analyzing':'AI review running','saving':'Saving report','summarizing':'Writing opening summary'}.get(stage,'Build running'),'muted')
+    elif skipped:
+        label,tone=skipped,'muted'
     else:
         label,tone=('Scheduled','muted') if now<due(4) else ('No build recorded','warn')
     detail=(str(round(duration/60,1))+' / 45 min build allowance') if duration is not None else '45-minute build allowance'
     items.append(('After collection','AI review & save',label,detail,tone))
     delivery_label={'accepted_by_smtp':'Accepted by Gmail','already_sent':'Previously accepted by Gmail',
                     'delivery_unknown':'Delivery unconfirmed'}.get(delivery.get('status'))
-    delivery_label=delivery_label or ('Scheduled' if now<due(5) else 'No delivery confirmation')
+    delivery_label=delivery_label or skipped or ('Scheduled' if now<due(5) else 'No delivery confirmation')
     items.append(('05:00','Email digest',delivery_label,when(delivery.get('attempted_utc'),True),
-                  'good' if delivery.get('status') in ('accepted_by_smtp','already_sent') else 'muted' if now<due(5) else 'warn'))
-    content='<div class="timeline">'+''.join('<article class="step"><span class="step-time">'+text(schedule)+'</span><h3>'+text(title)+'</h3>'+badge(label,tone)+'<p>'+text(detail)+'</p></article>' for schedule,title,label,detail,tone in items)+'</div>'
+                  'good' if delivery.get('status') in ('accepted_by_smtp','already_sent') else 'muted' if skipped or now<due(5) else 'warn'))
+    content = ''
+    if SETTINGS['controls_enabled']:
+        content = ('<iframe src="/controls/schedule" title="Daily report schedule" '
+                   'style="display:block;width:100%;height:105px;border:0"></iframe>')
+    content+='<div class="timeline">'+''.join('<article class="step"><span class="step-time">'+text(schedule)+'</span><h3>'+text(title)+'</h3>'+badge(label,tone)+'<p>'+text(detail)+'</p></article>' for schedule,title,label,detail,tone in items)+'</div>'
     if phase=='building' and progress.get('sites'):
         content+='<div class="run-counts"><strong>Current build counts</strong><span>Updated '+text(when(progress.get('updated_utc'),True))+'</span>'
         for site,data in progress['sites'].items():
@@ -259,6 +280,7 @@ def coverage(sites):
 
 CSS = '''
 :root{--navy:#10283c;--ink:#173044;--muted:#607384;--line:#dfe7ec;--teal:#087f83;--bg:#f3f6f8;--orange:#a35208}*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:22px}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,Segoe UI,sans-serif}a{color:var(--teal)}.topbar{background:var(--navy);color:white}.top-inner{max-width:1220px;margin:auto;padding:18px 28px;display:flex;align-items:center;justify-content:space-between;gap:20px}.brand{display:flex;align-items:center;gap:11px;font-size:17px;font-weight:750;letter-spacing:.2px}.mark{display:grid;grid-template-columns:repeat(2,7px);gap:3px}.mark i{height:7px;background:#56d2c5;border-radius:2px}.mark i:last-child{opacity:.4}.topbar nav{display:flex;gap:25px}.topbar a{color:#c7d8e5;text-decoration:none;font-size:13px}.topbar a:hover{color:white}.topbar a:focus-visible,.button:focus-visible,summary:focus-visible{outline:3px solid #4fbbb8;outline-offset:5px}main{max-width:1220px;margin:auto;padding:30px 28px 42px}.eyebrow{text-transform:uppercase;letter-spacing:1.6px;font-size:11px;font-weight:800;color:var(--teal)}.hero{display:flex;justify-content:space-between;align-items:center;gap:24px;margin-bottom:24px}h1{font-size:34px;letter-spacing:-1px;line-height:1.2;margin:7px 0 10px}h2{font-size:20px;letter-spacing:-.35px;margin:0}h3{font-size:14px;margin:8px 0 10px}.sub,.muted{color:var(--muted)}.sub{margin:0;max-width:690px;font-size:14px}.actions{display:flex;gap:9px;flex-wrap:wrap}.button{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;padding:10px 15px;background:var(--teal);border:1px solid var(--teal);border-radius:7px;color:white;font-size:13px;font-weight:650;white-space:nowrap}.button.secondary{background:white;color:var(--ink);border-color:#cad6de}.notice{padding:14px 18px;border:1px solid #e9c994;background:#fff8eb;border-radius:8px;font-size:14px;margin:0 0 20px}.notice.bad{background:#fff0ef;border-color:#ebbbb7}.site-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.site-card{background:white;border:1px solid var(--line);border-top:3px solid var(--teal);border-radius:10px;padding:23px;box-shadow:0 3px 13px #10283c04}.card-top{display:flex;align-items:center;justify-content:space-between;gap:12px}.badge{display:inline-block;font-size:11px;font-weight:650;line-height:1.5;border-radius:5px;padding:4px 8px;background:#edf2f6;color:#506879;white-space:normal}.badge.good{background:#e4f4ee;color:#1d7254}.badge.warn{background:#fff0d8;color:#94510c}.badge.bad{background:#fde6e5;color:#a33432}.big-metrics{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:10px;margin:24px 0}.big-metrics strong{display:block;font-size:30px;letter-spacing:-1px;font-weight:700}.big-metrics span{font-size:12px;color:var(--muted)}.small{font-size:12px}.meter{background:#e9eff3;height:7px;border-radius:8px;margin:9px 0 12px;overflow:hidden}.meter span{display:block;background:var(--teal);height:100%;border-radius:8px}.chips{display:flex;flex-wrap:wrap;gap:6px}.card-foot{border-top:1px solid #edf1f4;margin-top:18px;padding-top:13px;display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:11px}.section{background:white;border:1px solid var(--line);border-radius:10px;margin-top:23px;padding:24px}.section-heading{display:flex;justify-content:space-between;align-items:baseline;gap:16px;margin-bottom:20px}.section-heading p{font-size:12px;color:var(--muted);margin:0}.timeline{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0}.step{position:relative;border-top:2px solid #dce8ec;padding:19px 15px 0 0;margin-top:7px}.step::before{content:'';position:absolute;top:-6px;left:0;width:10px;height:10px;border-radius:50%;background:var(--teal);box-shadow:0 0 0 4px white}.step-time{text-transform:uppercase;font-size:10px;letter-spacing:.6px;color:var(--muted);font-weight:700}.step p{font-size:11px;color:var(--muted);margin:9px 0 0;overflow-wrap:anywhere}.caption{font-size:11px;line-height:1.65;color:var(--muted);margin:20px 0 0}.source-details{border:1px solid var(--line);border-radius:7px;margin-top:10px;overflow:hidden}summary{cursor:pointer;font-weight:650;padding:13px 16px;font-size:14px}summary span{font-size:12px;font-weight:400;color:var(--muted);margin-left:15px}.table-scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;font-size:12px}th,td{padding:12px 14px;border-top:1px solid #e7edf1;vertical-align:middle}thead th{background:#f6f8fa;font-weight:600;color:var(--muted);font-size:11px}tbody th{font-weight:550;max-width:260px;overflow-wrap:anywhere}td{font-variant-numeric:tabular-nums}.history a{font-weight:650;text-decoration:none}.history .date-link{color:var(--ink)}.history td:last-child{text-align:right}.history small{color:var(--muted)}.empty{padding:14px 0;color:var(--muted)}.footer{display:flex;justify-content:space-between;gap:20px;font-size:11px;color:var(--muted);margin-top:23px}.run-counts{margin-top:18px;padding:14px;background:#f1f8f8;border-radius:7px;font-size:12px}.run-counts>span{margin-left:16px;color:var(--muted)}.run-counts p{margin:5px 0 0}.example{background:#f5d174;color:#332b14;text-align:center;font-weight:750;padding:9px}.report-nav{padding:16px 24px;background:#10283c;color:white;font:14px/1.6 system-ui,sans-serif}.report-nav a{color:#84e4d8;margin-right:20px}.report-nav small{display:block;color:#cadbe5}@media(max-width:850px){.topbar nav{gap:14px}.timeline{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:25px}.big-metrics strong{font-size:25px}.card-top{align-items:flex-start;flex-wrap:wrap}.hero{align-items:flex-start;flex-direction:column}}@media(max-width:580px){main{padding:22px 16px}.top-inner{padding:16px;align-items:flex-start;flex-direction:column;gap:12px}.topbar nav{gap:20px}.site-grid{grid-template-columns:1fr}.site-card,.section{padding:18px}h1{font-size:29px}.timeline{grid-template-columns:repeat(2,minmax(0,1fr))}.section-heading{flex-direction:column;gap:6px}.footer{flex-direction:column;gap:6px}summary span{display:block;margin-left:0}.big-metrics strong{font-size:30px}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+#run{margin:0 0 23px}.topbar nav{flex-wrap:wrap}
 '''
 
 def report_page(content, day, now, historical=False):
@@ -277,7 +299,8 @@ def render(day, now, status, current, history, run_html, example=False):
     if not current:
         labels={'building':'The report is being prepared.','overdue':'The report build is overdue.',
                 'build_failed':'The report build failed.','verification_failed':'The report could not be verified.',
-                'component_unavailable':'The publisher needs attention.','not_ready':'No verified report is available yet.'}
+                'component_unavailable':'The publisher needs attention.','not_ready':'No verified report is available yet.',
+                'paused':'The daily report was paused.','resuming':'The report will resume at the next scheduled wake.'}
         notice='<div class="notice '+('bad' if status in ('build_failed','verification_failed','overdue') else '')+'"><strong>'+labels.get(status,'Report unavailable.')+'</strong> Findings and device health are unknown for '+day.isoformat()+'. Previous reports remain explicitly dated in history.</div>'
     elif current['report'].get('pipeline_warnings') or any(s['unreviewed'] or s['data_limited'] or s['errors'] or (not s['reviewed'] and not s.get('suppressed_groups') and not s.get('retired_records')) for s in sites.values()):
         notice='<div class="notice"><strong>Coverage needs attention.</strong> A saved report can contain partial data or limited AI review. Unreviewed groups may contain issues.</div>'
@@ -297,4 +320,29 @@ def render(day, now, status, current, history, run_html, example=False):
     actions=('<a class="button" href="/report.html">Open latest report &rarr;</a>' if current else '')+'<a class="button secondary" href="/">Refresh status</a>'
     if SETTINGS['controls_enabled']:
         actions += '<a class="button secondary" href="/controls/">Issues &amp; filters</a><a class="button secondary" href="/controls/devices">Devices</a>'
-    return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Home + Work \u00b7 Nightly monitor</title><style>'+CSS+'</style></head><body>'+('<div class="example">EXAMPLE DATA \u00b7 Dashboard preview</div>' if example else '')+'<header class="topbar"><div class="top-inner"><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Nightly Monitor</div><nav aria-label="Sections"><a href="#overview">Overview</a><a href="#run">Nightly run</a><a href="#coverage">Coverage</a><a href="#history">History</a></nav></div></header><main><section id="overview"><div class="hero"><div><div class="eyebrow">HOME + WORK / '+day.isoformat()+'</div><h1>Nightly overview</h1><p class="sub">What needs attention, what was reviewed, and how the nightly run went.</p></div><div class="actions">'+actions+'</div></div>'+notice+(opening_briefing(current['report']) if current else '')+'<div class="site-grid">'+''.join(site_card(site,sites.get(site)) for site in ('home','work'))+'</div></section><section class="section" id="run"><div class="section-heading"><h2>Nightly run</h2><p>Next build '+text(when(next_build.timestamp()))+'</p></div>'+run_html+'</section><section class="section" id="coverage"><div class="section-heading"><h2>Source coverage</h2><p>Expand a site to inspect the reviewed window</p></div>'+coverage(sites)+'<p class="caption">Counts describe imported records, not unique real-world events. A quiet source does not prove that a device is healthy.</p></section><section class="section" id="history"><div class="section-heading"><h2>Report history</h2><p>Choose a date \u00b7 up to 30 days of saved reports</p></div>'+history_html+'</section><footer class="footer"><span>Publication check: '+text(when(now))+'. Refresh to load the latest publication.</span><span>Updated every 5 minutes \u00b7 Saved log findings, not live device status</span></footer></main></body></html>'
+    next_build_html = '' if SETTINGS['controls_enabled'] else '<p>Next build '+text(when(next_build.timestamp()))+'</p>'
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>Home + Work \u00b7 Nightly monitor</title><style>'+CSS+'</style></head><body>'
+        +('<div class="example">EXAMPLE DATA \u00b7 Dashboard preview</div>' if example else '')
+        +'<header class="topbar"><div class="top-inner"><div class="brand">'
+        '<span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Nightly Monitor</div>'
+        '<nav aria-label="Sections"><a href="#run">Pipeline status</a><a href="#overview">Overview</a>'
+        '<a href="#coverage">Coverage</a><a href="#history">History</a></nav></div></header>'
+        '<main><div class="hero"><div><div class="eyebrow">HOME + WORK / '+day.isoformat()+'</div>'
+        '<h1>Nightly overview</h1><p class="sub">What needs attention, what was reviewed, and how the nightly run went.</p>'
+        '</div><div class="actions">'+actions+'</div></div>'
+        '<section class="section" id="run"><div class="section-heading"><h2>Pipeline status</h2>'
+        +next_build_html+'</div>'+run_html+'</section>'
+        '<section id="overview">'+notice+(opening_briefing(current['report']) if current else '')+'<div class="site-grid">'
+        +''.join(site_card(site,sites.get(site)) for site in ('home','work'))+'</div></section>'
+        '<section class="section" id="coverage"><div class="section-heading"><h2>Source coverage</h2>'
+        '<p>Expand a site to inspect the reviewed window</p></div>'+coverage(sites)
+        +'<p class="caption">Counts describe imported records, not unique real-world events. '
+        'A quiet source does not prove that a device is healthy.</p></section>'
+        '<section class="section" id="history"><div class="section-heading"><h2>Report history</h2>'
+        '<p>Choose a date \u00b7 up to 30 days of saved reports</p></div>'+history_html+'</section>'
+        '<footer class="footer"><span>Publication check: '+text(when(now))+'. Refresh to load the latest publication.</span>'
+        '<span>Updated every 5 minutes \u00b7 Saved log findings, not live device status</span></footer></main></body></html>'
+    )
