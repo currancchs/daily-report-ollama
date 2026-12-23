@@ -2,6 +2,7 @@
 """Private LAN report viewer and reversible exact-group suppression controls."""
 import hmac
 import importlib.util
+from datetime import datetime
 from pathlib import Path
 import re
 import secrets
@@ -29,6 +30,25 @@ families = load('issue_families')
 job = publisher.load_job()
 html = job.mail.html_report
 
+SCHEDULE_WIDGET = '''<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Daily report schedule</title>
+<style>
+body{margin:0;color:#172b40;font:14px system-ui,sans-serif}
+form{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin:3px 0}
+button{cursor:pointer;border:1px solid #0f766e;border-radius:7px;padding:8px 12px;background:#fff;color:#0b625c;font:600 14px system-ui,sans-serif}
+button:focus-visible{outline:2px solid #167d75;outline-offset:2px}
+p{margin:0;color:#405970;font-size:12px}
+</style></head><body>
+<form method="post">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <span role="status"><strong>Daily report</strong> · {{ label }}</span>
+  <button name="mode" value="{{ 'enabled' if status == 'paused' else 'paused' }}"{% if status == 'unavailable' %} disabled{% endif %}>
+    {{ 'Unpause daily report' if status == 'paused' else 'Pause daily report' }}
+  </button>
+</form>
+<p>{{ detail }}</p>
+</body></html>'''
+
 
 def current_report(base, now):
     day = publisher.expected_day(now)
@@ -37,7 +57,11 @@ def current_report(base, now):
         if folder.is_symlink() or folder.parent.is_symlink():
             raise ValueError('Unexpected report path')
         if not (folder / 'state.json').exists():
-            return None, 'not_ready', day
+            try:
+                schedule_status = job.schedule.status(base, day)
+            except (OSError, ValueError):
+                schedule_status = 'enabled'
+            return None, 'not_ready' if schedule_status == 'enabled' else schedule_status, day
         publisher.checked_file(folder / 'state.json', 256*1024)
         state = job.read(folder / 'state.json')
         if (state.get('producer'), state.get('report_date')) != (job.PRODUCER, day.isoformat()):
@@ -267,7 +291,10 @@ def create_app(base='/var/lib/ai-monitor', secret_path='/etc/ai-monitor-web/sess
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'same-origin'
         response.headers['X-Robots-Tag'] = 'noindex, nofollow, noarchive'
-        response.headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        frame_ancestors = "'self'" if request.endpoint == 'schedule_control' else "'none'"
+        response.headers['Content-Security-Policy'] = (
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; "
+            f"frame-ancestors {frame_ancestors}")
         return response
 
     @app.errorhandler(HTTPException)
@@ -338,6 +365,27 @@ def create_app(base='/var/lib/ai-monitor', secret_path='/etc/ai-monitor-web/sess
     @app.get('/')
     def index():
         return show_report()
+
+    @app.route('/schedule', methods=['GET', 'POST'])
+    def schedule_control():
+        local = datetime.fromtimestamp(clock(), job.ZONE)
+        if request.method == 'POST':
+            mode = request.form.get('mode')
+            if mode not in ('enabled', 'paused'):
+                abort(400, description='Choose pause or unpause.')
+            job.schedule.set_mode(base, mode, local)
+            return redirect(url_for('schedule_control'), code=303)
+        try:
+            status = job.schedule.status(base, local.date())
+        except (OSError, ValueError):
+            status = 'unavailable'
+        label, detail = {
+            'enabled': ('On', 'Next scheduled wake is at 3:30 a.m.'),
+            'paused': ('Paused', 'Future wakes, builds and emails are paused. A run whose wake has started can finish its build.'),
+            'resuming': ('On', 'The report will resume at tomorrow’s scheduled wake.'),
+            'unavailable': ('Unavailable', 'The coordinator’s schedule setting could not be read.'),
+        }[status]
+        return render_template_string(SCHEDULE_WIDGET, csrf=session['csrf'], status=status, label=label, detail=detail)
 
     @app.get('/suppressed')
     def suppressed():

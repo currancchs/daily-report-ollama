@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import runpy
 _settings_module = runpy.run_path(str(Path(__file__).with_name('settings.py')))
 SETTINGS = _settings_module['load']()
+report_schedule = runpy.run_path(str(Path(__file__).with_name('report_schedule.py')))
 
 
 MAC = os.environ.get('AI_MONITOR_WAKE_MAC', '')
@@ -51,6 +52,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wait', type=int, default=0, help='Seconds to wait for Ollama; zero only sends the packet')
     parser.add_argument('--scheduled', action='store_true', help='Permit scheduled wake only from 03:30 to 04:00 in the configured timezone')
+    parser.add_argument('--data-dir', type=Path, default=Path('/var/lib/ai-monitor'))
     args = parser.parse_args()
     if not 0 <= args.wait <= 600:
         parser.error('--wait must be 0 through 600')
@@ -58,6 +60,11 @@ def main():
     if args.scheduled and not (local.hour == 3 and local.minute >= 30):
         print(json.dumps({'status': 'skipped_outside_wake_window'}))
         return 0
+    if args.scheduled:
+        setting = report_schedule['status'](args.data_dir, local.date())
+        if setting != 'enabled':
+            print(json.dumps({'status': setting}))
+            return 0
     def record(status):
         if not args.scheduled:
             return
@@ -66,7 +73,7 @@ def main():
             spec = importlib.util.spec_from_file_location('wake_progress', path)
             progress = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(progress)
-            progress.wake_status(Path('/var/lib/ai-monitor/daily') / local.date().isoformat(), status)
+            progress.wake_status(args.data_dir / 'daily' / local.date().isoformat(), status)
         except Exception:
             pass
     record('waking')

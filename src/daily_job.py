@@ -46,6 +46,7 @@ daily = module('daily_report')
 mail = module('gmail_report')
 dashboard_progress = module('dashboard_progress')
 summary = module('report_summary')
+schedule = module('report_schedule')
 
 
 def iso(stamp):
@@ -209,6 +210,17 @@ def build(base, force=False, now=None, collector=run_collection, checker=preflig
     if not due(began, 4):
         return {'phase': 'not_due', 'note': 'Build starts at 4 a.m. ' + str(ZONE)}
     day = report_day(began)
+    setting = schedule.status(base, day)
+    if setting != 'enabled':
+        # A cycle that already woke the PC can save the report needed by its shutdown guard.
+        try:
+            wake = read(Path(base) / 'daily' / day.isoformat() / 'wake.json')
+        except (OSError, ValueError):
+            wake = {}
+        if force or not isinstance(wake, dict) or (wake.get('producer'), wake.get('report_date')) != (
+                dashboard_progress.PRODUCER, day.isoformat()) or wake.get('status') not in (
+                'wake_packet_sent', 'ollama_ready', 'wake_sent_but_ollama_not_ready'):
+            return {'phase': setting}
     folder = folder_for(base, day)
     with lock(Path(base) / 'daily' / '.build.lock'):
         if not force and (folder / 'state.json').exists():
@@ -345,6 +357,9 @@ def send(base, config_path, now=None, sender=None):
     if not due(now, 5):
         return {'status': 'not_due', 'note': 'Delivery starts at 5 a.m. ' + str(ZONE)}
     day = report_day(now)
+    setting = schedule.status(base, day)
+    if setting != 'enabled':
+        return {'status': setting}
     folder = folder_for(base, day)
     with lock(Path(base) / 'daily' / '.delivery.lock'):
         try:

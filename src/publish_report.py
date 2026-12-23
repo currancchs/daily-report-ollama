@@ -52,6 +52,8 @@ MESSAGES = {
     'overdue': ('Report is overdue', 'The build has exceeded its normal 45-minute allowance. Check the build service on the coordinator.'),
     'build_failed': ('Report build failed', 'Check ai-monitor-build.service on the coordinator. No older report is being substituted.'),
     'not_ready': ('Report is not available yet', 'No completed report is available for this reporting date.'),
+    'paused': ('Daily report paused', 'The scheduler skipped this report. Saved reports are available in the dashboard history.'),
+    'resuming': ('Daily report resuming', 'The scheduler will resume with the next full run.'),
     'verification_failed': ('Report could not be verified', 'The report date, age, format or saved checksums did not pass verification.'),
     'component_unavailable': ('Report publisher needs attention', 'Check ai-monitor-publish.service and the installed HTML upgrade on the coordinator.'),
 }
@@ -91,7 +93,11 @@ def snapshot(base, now):
             raise ValueError('Invalid report directory')
         state_path = folder / 'state.json'
         if not state_path.exists():
-            reason = 'not_ready'
+            try:
+                schedule_status = job.schedule.status(base, day)
+            except (OSError, ValueError):
+                schedule_status = 'enabled'
+            reason = 'not_ready' if schedule_status == 'enabled' else schedule_status
         else:
             checked_file(state_path, 256 * 1024)
             state = job.read(state_path)
