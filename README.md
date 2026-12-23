@@ -15,6 +15,12 @@ Updated November 14, 2026: daily reports and the dashboard now open with a local
 
 Updated November 11, 2026: a verified saved partial report now qualifies for the optional shutdown signal when AI batches failed. Offline preflight, active builds, invalid reports, and the existing power-guard checks still block shutdown. See [power management](docs/POWER.md) and the [existing-install update](docs/UPGRADE.md). The coordinator repair is installed and its service is active on the original system; the next overnight run still needs to confirm the full shutdown sequence. The reusable Windows guard retains its logged-out-only policy; keep any newer guard already installed on an existing PC.
 
+## Scheduled reports and guest updates
+
+The dashboard opens with **Pipeline status**. With the [optional controls](docs/FILTERS.md), pause the scheduled wake, build and delivery together and keep reading saved reports. [Existing installations](docs/UPGRADE.md) need the new schedule module and viewer policy.
+
+The standalone [Proxmox guest report](docs/GUEST-UPDATES.md) compares each Linux guest's expected update time with its latest recorded outcome. It flags missed jobs, counts long package lists without printing every name, and can list failures awaiting acknowledgement. It runs independently of the AI review.
+
 ## Start here
 
 - [Complete setup, including exact commands](docs/SETUP.md)
